@@ -1,0 +1,185 @@
+diff --git a/shell/plugin/src/Caelestia/Services/gpu.cpp b/shell/plugin/src/Caelestia/Services/gpu.cpp
+index 104b10d..69a3f80 100644
+--- a/shell/plugin/src/Caelestia/Services/gpu.cpp
++++ b/shell/plugin/src/Caelestia/Services/gpu.cpp
+@@ -290,11 +290,16 @@ void Gpu::finishLspciProbe(const QByteArray& out) {
+     const QList<gpu::DisplayController> controllers = gpu::parseDisplayControllers(out);
+     const gpu::DisplayController* nvidia = nullptr;
+     const gpu::DisplayController* other = nullptr;
++    gpu::GenericPriority best{};
+     for (const gpu::DisplayController& controller : controllers) {
+         if (controller.nvidia && !nvidia) {
+             nvidia = &controller;
+-        } else if (!controller.nvidia && !other) {
+-            other = &controller;
++        } else if (!controller.nvidia) {
++            const auto rank = gpu::genericPriority(gpu::pciDevicePath(controller.slot), gpu::slotHasXePmu(controller.slot));
++            if (!other || rank > best) {
++                best = rank;
++                other = &controller;
++            }
+         }
+     }
+ 
+@@ -304,7 +309,7 @@ void Gpu::finishLspciProbe(const QByteArray& out) {
+         m_nvidiaPciPath.clear();
+         setAutoType(fallbackType());
+         if (other && !other->name.isEmpty()) {
+-            setName(other->name);
++            setName(gpu::genericName(*other));
+         }
+         m_detecting = false;
+         return;
+@@ -395,7 +400,7 @@ void Gpu::readGenericUsage() {
+ }
+ 
+ void Gpu::readGpuTemperature() {
+-    const auto t = sensorslib::gpuPciAverageTemp();
++    const auto t = sensorslib::gpuPciAverageTemp(m_generic.slot);
+     const qreal newTemp = t.value_or(0.0);
+     setTemperature(newTemp);
+ }
+diff --git a/shell/plugin/src/Caelestia/Services/gpuprobe.cpp b/shell/plugin/src/Caelestia/Services/gpuprobe.cpp
+index 5c69cf3..4efe98e 100644
+--- a/shell/plugin/src/Caelestia/Services/gpuprobe.cpp
++++ b/shell/plugin/src/Caelestia/Services/gpuprobe.cpp
+@@ -293,6 +293,55 @@ QString pciDevicePath(const QString& slot) {
+     return {};
+ }
+ 
++GenericPriority genericPriority(const QString& device, bool xePmu) {
++    if (device.isEmpty()) {
++        return {};
++    }
++    // Check for counters without sampling them. Zero usage is a valid reading.
++    bool measurable = xePmu || QFile::exists(device + QStringLiteral("/gpu_busy_percent"));
++    if (!measurable) {
++        QDirIterator engines(device + QStringLiteral("/drm"), { QStringLiteral("busy_percent") },
++            QDir::Files, QDirIterator::Subdirectories);
++        measurable = engines.hasNext();
++    }
++
++    // A discrete card normally has a physical PCIe link. Integrated controllers
++    // can report 0 or 255 (unknown). Do not infer this from VRAM size: APUs
++    // also expose a memory carve-out. Avoid probing a sleeping card's link.
++    bool discrete = QFile::exists(device + QStringLiteral("/pp_dpm_pcie"));
++    if (!discrete && pciPowerState(device) != PciPower::Suspended) {
++        const auto width = readNumberFile(device + QStringLiteral("/max_link_width")).value_or(0);
++        discrete = width > 0 && width <= 32;
++    }
++    const bool boot = readNumberFile(device + QStringLiteral("/boot_vga")).value_or(0) == 1;
++    return { measurable, discrete, boot };
++}
++
++QString genericName(const DisplayController& controller) {
++    const QString device = pciDevicePath(controller.slot);
++    // Multiple Radeon models share a PCI device ID. libdrm distinguishes them
++    // by revision, whereas lspci may list the entire family.
++    const auto id = [&device](const QString& field) {
++        QFile file(device + u'/' + field);
++        return file.open(QIODevice::ReadOnly) ? file.readAll().trimmed().toUInt(nullptr, 0) : 0U;
++    };
++    if (!device.isEmpty() && id(QStringLiteral("vendor")) == 0x1002) {
++        const auto product = id(QStringLiteral("device"));
++        const auto revision = id(QStringLiteral("revision"));
++        QFile ids(QStandardPaths::locate(QStandardPaths::GenericDataLocation, QStringLiteral("libdrm/amdgpu.ids")));
++        if (ids.open(QIODevice::ReadOnly)) {
++            while (!ids.atEnd()) {
++                const auto fields = ids.readLine().split(',');
++                if (fields.size() == 3 && fields[0].trimmed().toUInt(nullptr, 16) == product &&
++                    fields[1].trimmed().toUInt(nullptr, 16) == revision) {
++                    return cleanName(QString::fromUtf8(fields[2]));
++                }
++            }
++        }
++    }
++    return controller.name;
++}
++
+ QStringList drmCards() {
+     static const QRegularExpression s_cardRe(QStringLiteral("^card\\d+$"));
+     const QStringList entries =
+diff --git a/shell/plugin/src/Caelestia/Services/gpuprobe.hpp b/shell/plugin/src/Caelestia/Services/gpuprobe.hpp
+index ceed804..c880c11 100644
+--- a/shell/plugin/src/Caelestia/Services/gpuprobe.hpp
++++ b/shell/plugin/src/Caelestia/Services/gpuprobe.hpp
+@@ -7,6 +7,7 @@
+ 
+ #include <cstdint>
+ #include <optional>
++#include <tuple>
+ 
+ namespace caelestia::services::gpu {
+ 
+@@ -48,6 +49,10 @@ private:
+     int m_gtempIndex = -1;
+ };
+ 
++using GenericPriority = std::tuple<bool, bool, bool>;
++GenericPriority genericPriority(const QString& device, bool xePmu);
++QString genericName(const DisplayController& controller);
++
+ QString cleanName(QString s);
+ QString parseNvidiaName(const QByteArray& out);
+ QString parseGlxinfoName(const QByteArray& out);
+diff --git a/shell/plugin/src/Caelestia/Services/sensorslib.cpp b/shell/plugin/src/Caelestia/Services/sensorslib.cpp
+index 37e411d..8027277 100644
+--- a/shell/plugin/src/Caelestia/Services/sensorslib.cpp
++++ b/shell/plugin/src/Caelestia/Services/sensorslib.cpp
+@@ -1,5 +1,6 @@
+ #include "sensorslib.hpp"
+ 
++#include <qfileinfo.h>
+ #include <qloggingcategory.h>
+ 
+ #include <sensors/sensors.h>
+@@ -106,14 +107,13 @@ std::optional<double> cpuPackageTemp() {
+     return primary.has_value() ? primary : fallback;
+ }
+ 
+-std::optional<double> gpuPciAverageTemp() {
++std::optional<double> gpuPciAverageTemp(const QString& slot) {
+     ensureInit();
+     if (!g_initOk.load(std::memory_order_acquire)) {
+         return std::nullopt;
+     }
+ 
+-    // Prefer the maximum primary GPU temperature across all PCI GPU devices;
+-    // if none found, fall back to the maximum fallback sensor.
++    // Only aggregate sensors from the selected PCI device when its slot is known.
+     double maxPrimary = -1.0;
+     double maxFallback = -1.0;
+ 
+@@ -122,6 +122,12 @@ std::optional<double> gpuPciAverageTemp() {
+         if (chip->bus.type != SENSORS_BUS_TYPE_PCI) {
+             continue;
+         }
++        if (!slot.isEmpty()) {
++            const QFileInfo device(QString::fromLocal8Bit(chip->path) + QStringLiteral("/device"));
++            if (QFileInfo(device.canonicalFilePath()).fileName() != slot) {
++                continue;
++            }
++        }
+ 
+         int featNr = 0;
+         while (const sensors_feature* feat = sensors_get_features(chip, &featNr)) {
+diff --git a/shell/plugin/src/Caelestia/Services/sensorslib.hpp b/shell/plugin/src/Caelestia/Services/sensorslib.hpp
+index 8c305a6..bcd48b5 100644
+--- a/shell/plugin/src/Caelestia/Services/sensorslib.hpp
++++ b/shell/plugin/src/Caelestia/Services/sensorslib.hpp
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <qstring.h>
++
+ #include <optional>
+ 
+ namespace caelestia::services::sensorslib {
+@@ -7,6 +9,6 @@ namespace caelestia::services::sensorslib {
+ void ensureInit();
+ 
+ [[nodiscard]] std::optional<double> cpuPackageTemp();
+-[[nodiscard]] std::optional<double> gpuPciAverageTemp();
++[[nodiscard]] std::optional<double> gpuPciAverageTemp(const QString& slot);
+ 
+ } // namespace caelestia::services::sensorslib

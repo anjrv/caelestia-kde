@@ -19,7 +19,7 @@ pkgs.stdenv.mkDerivation {
     ];
   };
 
-  patches = []; # Ordered fork patches, relative to the repository root when applied.
+  patches = [ ./patches/prefer-discrete-gpu.patch ];
   postPatch = ''
     # The desktop dotfiles submodule is outside this shell-only build.
     mkdir -p src/dots
@@ -58,7 +58,8 @@ pkgs.stdenv.mkDerivation {
       --set QML2_IMPORT_PATH "$out/${qt6.qtbase.qtQmlPrefix}:$config" \
       --set CAELESTIA_LIB_DIR "$out/lib/caelestia" \
       --set CAELESTIA_SHELL_CONFIG "$config/shell.qml" \
-      --prefix PATH : "${quickshell}/bin" \
+      --prefix PATH : "${quickshell}/bin:${pkgs.pciutils}/bin" \
+      --prefix XDG_DATA_DIRS : "${pkgs.libdrm}/share" \
       --set QS_CONFIG_PATH "$config/shell.qml" \
       "''${qtWrapperArgs[@]}"
   '';

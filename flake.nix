@@ -8,6 +8,10 @@
       pkgs = import nixpkgs { inherit system; config = {}; overlays = []; };
       skwd = import ./nix/skwd.nix { inherit pkgs; };
     in {
+      checks.${system}.gpu-priority = import ./nix/tests/gpu-priority.nix {
+        inherit pkgs;
+        inherit (self.packages.${system}) shell;
+      };
       packages.${system} = {
         default = import ./nix/desktop.nix { inherit pkgs; };
         radeon = import ./nix/desktop.nix { inherit pkgs; radeon = true; };
