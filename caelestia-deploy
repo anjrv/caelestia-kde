@@ -1,0 +1,352 @@
+#!/usr/bin/python3
+"""Build, test and switch the Caelestia KDE desktop from a terminal or TTY."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HOME = Path.home()
+STATE = HOME / ".local/state/caelestia-deploy"
+PROFILE = STATE / "profile"
+CANDIDATE = STATE / "candidate"
+CLI = HOME / ".local/bin/caelestia-deploy"
+SHELL = "caelestia-shell.service"
+WALL = "skwd-walld.service"
+TIMER = "caelestia-update-checker.timer"
+UNIT = "caelestia-deploy"
+SELF = Path(__file__).resolve()
+
+
+def run(*args, timeout=15, capture=False, check=True):
+    proc = subprocess.run(args, check=check, text=True, timeout=timeout,
+                          stdout=subprocess.PIPE if capture else None)
+    return proc.stdout.strip() if capture else proc.returncode
+
+
+def ctl(*args, **kwargs):
+    return run("systemctl", "--user", *args, **kwargs)
+
+
+def active(unit):
+    return ctl("is-active", "--quiet", unit, check=False) == 0
+
+
+def read(name, default=None):
+    path = STATE / name
+    return json.loads(path.read_text()) if path.exists() else default
+
+
+def save(name, data):
+    path = STATE / name
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def checkout():
+    if (SELF.parent / "flake.nix").exists():
+        return SELF.parent
+    return Path(read("checkout"))
+
+
+def build(package):
+    root = checkout()
+    run("nix", "build", "--no-update-lock-file", "--out-link", CANDIDATE,
+        f"{root}#{package}", timeout=None)
+    commit = run("git", "-C", root, "describe", "--always", "--dirty", capture=True)
+    save("candidate.json", {"path": str(CANDIDATE.resolve(strict=True)),
+                            "revision": commit, "package": package})
+    print(CANDIDATE.resolve(), commit)
+
+
+def check():
+    out = CANDIDATE.resolve(strict=True)
+    if str(out) != read("candidate.json")["path"]:
+        raise RuntimeError("Candidate changed. Build it again.")
+    for script, flag in [("check-desktop.sh", "--daemon"), ("check.sh", "--wayland")]:
+        run(checkout() / "nix" / script, out, flag, timeout=90)
+
+
+def links():
+    paths = {}
+    for unit in (SHELL, WALL, TIMER):
+        target = unit.split(".")[0] + ".conf"
+        paths[f".config/systemd/user/{unit}.d/90-caelestia-nix.conf"] = "drop-ins/" + target
+    for name in ("quickshell", "org.quickshell"):
+        paths[f".local/share/applications/{name}.desktop"] = "quickshell.desktop"
+    for name in ("caelestia", "caelestia-color", "caelestia-record", "caelestia-screenshot",
+                 "caelestia-shell-ipc", "caelestia-update", "caelestia-check-updates",
+                 "skwd-wall-v2", "skwd-helm"):
+        paths[".local/bin/" + name] = "bin/" + name
+    return paths
+
+
+def backup():
+    folder = Path(tempfile.mkdtemp(prefix="original-", dir=STATE))
+    for name in ("caelestia", "skwd-wall-v2"):
+        source = HOME / ".config" / name
+        if source.is_dir():
+            shutil.copytree(source, folder / "config-snapshot" / name, symlinks=True)
+    for rel in links():
+        src = HOME / rel
+        if os.path.lexists(src):
+            dst = folder / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst, follow_symlinks=False)
+    return {"dir": str(folder), "timer": active(TIMER)}
+
+
+def integrate(original, managed):
+    for rel, target in links().items():
+        path = HOME / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        saved = Path(original["dir"]) / rel
+        with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+            tmp = Path(staging) / "new"
+            if managed:
+                tmp.symlink_to(PROFILE / target)
+            elif os.path.lexists(saved):
+                shutil.copy2(saved, tmp, follow_symlinks=False)
+            else:
+                path.unlink(missing_ok=True)
+                continue
+            tmp.replace(path)
+
+
+def generation():
+    return int(PROFILE.readlink().name.split("-")[1])
+
+
+def select(target):
+    if isinstance(target, int):
+        run("nix-env", "-p", PROFILE, "--switch-generation", str(target))
+    else:
+        run("nix-env", "-p", PROFILE, "--set", target)
+    return generation()
+
+
+def service_pid(unit):
+    return int(ctl("show", "-p", "MainPID", "--value", unit, capture=True, timeout=3))
+
+
+def renderer_ready(outputs):
+    if isinstance(outputs, dict):
+        outputs = outputs.values()
+    if not any(o.get("connected") and o.get("type") == "video" for o in outputs):
+        return True
+    # The Plasma plugin launches this separately from the daemon. A successful
+    # RPC alone does not tell us whether the Vulkan renderer survived startup.
+    expected = PROFILE / "skwd/libexec/skwd-wall-vk"
+    if not expected.exists():
+        expected = PROFILE / "skwd/bin/skwd-wall-vk"
+    expected = expected.resolve()
+    for proc in Path("/proc").glob("[0-9]*/exe"):
+        try:
+            if proc.readlink() == expected:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def probe(managed):
+    pids = (service_pid(SHELL), service_pid(WALL))
+    if not all(pids):
+        return None
+    if managed:
+        for pid, binary in zip(pids, ("quickshell-elf", "skwd/bin/skwd-walld")):
+            if not Path(f"/proc/{pid}/exe").samefile(PROFILE / binary):
+                return None
+    bindir = PROFILE / "bin" if managed else HOME / ".local/bin"
+    ipc = run(bindir / "caelestia-shell-ipc", "show", capture=True, timeout=3)
+    helm = PROFILE / "bin/skwd-helm" if managed else "/usr/bin/skwd-helm"
+    data = json.loads(run(helm, "current", "--json", capture=True, timeout=3))
+    if managed and not renderer_ready(data["outputs"]):
+        return None
+    return pids if "target " in ipc else None
+
+
+def healthy(managed):
+    deadline = time.monotonic() + 30
+    last = None
+    since = time.monotonic()
+    while time.monotonic() < deadline:
+        try:
+            pids = probe(managed)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pids = None
+        if not pids or pids != last:
+            since = time.monotonic()
+        elif time.monotonic() - since >= 6:
+            if all(ctl("show", "-p", "NRestarts", "--value", unit, capture=True) == "0"
+                   for unit in (SHELL, WALL)):
+                return
+            break
+        last = pids
+        time.sleep(3 if last else 1)
+    raise RuntimeError("Shell or wallpaper service failed the startup health check")
+
+
+def activate(target, original):
+    ctl("stop", TIMER, SHELL, WALL, timeout=40)
+    number = select(target) if target else None
+    integrate(original, bool(target))
+    ctl("daemon-reload")
+    run("kbuildsycoca6", "--noincremental", timeout=45)
+    ctl("reset-failed", SHELL, WALL, check=False)
+    ctl("start", WALL, SHELL, timeout=35)
+    if not target and original["timer"]:
+        ctl("start", TIMER)
+    if target:
+        healthy(True)
+    return number
+
+
+def recover():
+    pending = read("pending")
+    if pending is None:
+        return
+    print("Recovering previous desktop", flush=True)
+    old = pending["old"]
+    activate(old.get("current"), pending["original"])
+    save("deployment", old)
+    (STATE / "pending").unlink()
+    if not old.get("current"):
+        healthy(False)
+
+
+def transaction(action):
+    old = read("deployment", {})
+    current = old.get("current")
+    if action == "switch":
+        target = CANDIDATE.resolve(strict=True)
+        candidate = read("candidate.json")
+        if str(target) != candidate["path"]:
+            raise RuntimeError("Candidate changed")
+        if current and target == PROFILE.resolve():
+            print("Already active")
+            return
+        for item in links().values():
+            (target / item).resolve(strict=True)
+    else:
+        if not current:
+            raise RuntimeError("The original desktop is already selected")
+        target = old.get("previous") if action == "rollback" else None
+    if current:
+        if generation() != current:
+            raise RuntimeError("The profile was modified outside caelestia-deploy")
+        for rel, dest in links().items():
+            path = HOME / rel
+            if not path.is_symlink() or path.readlink() != PROFILE / dest:
+                raise RuntimeError(f"Managed file changed externally: {path}")
+    if action == "switch":
+        if not probe(bool(current)):
+            raise RuntimeError("The existing desktop failed preflight")
+        if active("caelestia-update-checker.service"):
+            raise RuntimeError("An update check is running")
+    original = old.get("original") or backup()
+    # The independent ExecStopPost worker reads this journal even after SIGKILL.
+    save("pending", {"old": old, "original": original})
+    try:
+        number = activate(target, original)
+        if number and action == "switch":
+            save(f"generation-{number}.json", candidate)
+        new = {"current": number, "previous": current, "original": original} if number else {}
+        save("deployment", new)
+        (STATE / "pending").unlink()
+    except BaseException:
+        recover()
+        raise
+    if not number:
+        # Never put a broken candidate back if the host needs repairs.
+        healthy(False)
+
+
+def status():
+    state = read("deployment", {})
+    current = state.get("current")
+    print("Active selection:", f"generation {current}" if current else "original")
+    if current:
+        print(PROFILE.resolve(), read(f"generation-{current}.json"))
+        print((PROFILE / "versions").read_text().strip())
+        print("Backup:", state["original"]["dir"])
+    print("Candidate:", read("candidate.json"))
+    for unit in (SHELL, WALL, TIMER):
+        print(unit, ctl("is-active", unit, capture=True, check=False))
+    try:
+        print("Desktop health:", "ready" if probe(bool(current)) else "not ready")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print("Desktop health check failed:", exc)
+    if read("pending"):
+        print("Interrupted deployment. Run caelestia-deploy restore.")
+
+
+def dispatch(action):
+    # Keep a TTY recovery command independent of the editor, checkout and Nix output.
+    if SELF != CLI:
+        if os.path.lexists(CLI) and not read("checkout"):
+            raise RuntimeError(f"Refusing to replace existing {CLI}")
+        save("checkout", str(SELF.parent))
+        CLI.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=CLI.parent) as staging:
+            shutil.copy2(SELF, staging)
+            (Path(staging) / SELF.name).replace(CLI)
+    rc = run("systemd-run", "--user", "--unit=" + UNIT, "--collect", "--wait",
+             f"--property=ExecStopPost={CLI} _recover", "--property=RuntimeMaxSec=240",
+             CLI, "_" + action, timeout=None, check=False)
+    if rc:
+        raise RuntimeError("Deployment failed. See journalctl --user -u caelestia-deploy -n 60")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["build", "check", "switch", "rollback", "restore",
+                                         "generations", "status"])
+    parser.add_argument("--package", choices=["default", "radeon"],
+                        help="build variant (defaults to the current generation's variant)")
+    worker = len(sys.argv) == 2 and sys.argv[1] in ("_switch", "_restore", "_rollback", "_recover")
+    if not worker:
+        args = parser.parse_args()
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if worker:
+        with (STATE / "worker.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if sys.argv[1] == "_recover":
+                recover()
+            else:
+                if read("pending"):
+                    recover()
+                transaction(sys.argv[1][1:])
+        return
+    with (STATE / "command.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.action == "build":
+            current = read("deployment", {}).get("current")
+            selected = read(f"generation-{current}.json", {}).get("package", "default")
+            build(args.package or selected)
+        elif args.action == "generations":
+            if PROFILE.exists():
+                run("nix-env", "-p", PROFILE, "--list-generations")
+            else:
+                print("No generations yet")
+        elif args.action == "status":
+            status()
+        else:
+            if args.action in ("check", "switch"):
+                check()
+            if args.action != "check":
+                dispatch(args.action)
+                status()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))

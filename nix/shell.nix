@@ -1,0 +1,65 @@
+{ pkgs }:
+# Keep the shell's entire in-process dependency graph on one snapshot.
+let
+  inherit (pkgs) lib qt6 kdePackages quickshell;
+  revision = lib.trim (builtins.readFile ../scripts/m3shapes-revision);
+  shapes = builtins.fetchTarball {
+    url = "https://codeload.github.com/soramanew/m3shapes/tar.gz/${revision}";
+    sha256 = "sha256-kfHyzZaPHgqZML48OA+5JwBOsLdQJ2ci/aGPShvUB4Y=";
+  };
+in
+pkgs.stdenv.mkDerivation {
+  pname = "caelestia-kde-shell";
+  version = lib.removePrefix "VERSION=v" (lib.trim (builtins.readFile ../.github/version.env));
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../shell ../scripts ../src/bin ../src/matugen ../src/schemes
+      ../src/dots-extra ../assets/org.quickshell.desktop ../.github/version.env
+    ];
+  };
+
+  patches = []; # Ordered fork patches, relative to the repository root when applied.
+  postPatch = ''
+    # The desktop dotfiles submodule is outside this shell-only build.
+    mkdir -p src/dots
+  '';
+  cmakeDir = "../shell";
+  cmakeFlags = [
+    "-DCAELESTIA_OFFLINE=ON"
+    "-DCAELESTIA_M3SHAPES_SOURCE_DIR=${shapes}"
+    "-DREQUIRE_CAVA=ON"
+    "-DDISTRIBUTOR=Nix"
+    "-DINSTALL_QMLDIR=${qt6.qtbase.qtQmlPrefix}"
+    "-DINSTALL_BINDIR=libexec/caelestia"
+    "-DINSTALL_LIBDIR=lib/caelestia"
+  ];
+  nativeBuildInputs = with pkgs; [
+    cmake ninja pkg-config protobuf spirv-tools qt6.qtshadertools qt6.qttools qt6.wrapQtAppsHook
+  ];
+  buildInputs = (with pkgs; [
+    protobuf openssl libqalculate pipewire aubio libcava lm_sensors icu
+    libx11 libxcursor wayland libsysprof-capture pulseaudio
+  ]) ++ (with qt6; [
+    qtbase qtdeclarative qtwayland qt5compat qtmultimedia qtsvg qtimageformats
+  ]) ++ (with kdePackages; [
+    kwindowsystem kguiaddons networkmanager-qt pulseaudio-qt
+    kglobalaccel kconfig krunner kpipewire
+  ]);
+
+  dontWrapQtApps = true;
+  preFixup = ''
+    config="$out/etc/xdg/quickshell/caelestia"
+    mkdir -p "$out/bin"
+    makeWrapper ${quickshell}/bin/quickshell "$out/bin/caelestia-nix" \
+      --unset LD_LIBRARY_PATH --unset QML_IMPORT_PATH --unset QT_PLUGIN_PATH \
+      --unset QT_QPA_PLATFORM_PLUGIN_PATH --unset QS_CONFIG_NAME \
+      --unset NIXPKGS_QT6_QML_IMPORT_PATH \
+      --set QML2_IMPORT_PATH "$out/${qt6.qtbase.qtQmlPrefix}:$config" \
+      --set CAELESTIA_LIB_DIR "$out/lib/caelestia" \
+      --set CAELESTIA_SHELL_CONFIG "$config/shell.qml" \
+      --prefix PATH : "${quickshell}/bin" \
+      --set QS_CONFIG_PATH "$config/shell.qml" \
+      "''${qtWrapperArgs[@]}"
+  '';
+}
