@@ -1,0 +1,33 @@
+diff --git a/shell/modules/background/Background.qml b/shell/modules/background/Background.qml
+--- a/shell/modules/background/Background.qml
++++ b/shell/modules/background/Background.qml
+@@ -163,7 +163,7 @@
+             id: desktopIcons
+ 
+             screenData: win.modelData
+-            wallpaper: behindClock
++            wallpaper: win.wallpaperUp ? behindClock : null
+             widgetsActive: win.widgetsActive
+             z: 3
+         }
+diff --git a/shell/modules/background/desktopicons/BigItem.qml b/shell/modules/background/desktopicons/BigItem.qml
+--- a/shell/modules/background/desktopicons/BigItem.qml
++++ b/shell/modules/background/desktopicons/BigItem.qml
+@@ -141,6 +141,8 @@
+     }
+ 
+     Loader {
++        id: glassEffect
++
+         anchors.fill: card
+         active: !root.frameless && !!root.controller.glass
+ 
+@@ -166,7 +168,7 @@
+         anchors.fill: card
+         radius: card.radius
+         visible: false
+-        layer.enabled: true
++        layer.enabled: glassEffect.active
+     }
+ 
+     StyledRect {

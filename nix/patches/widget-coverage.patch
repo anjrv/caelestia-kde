@@ -1,0 +1,118 @@
+diff --git a/shell/plugin/src/Caelestia/Services/kwinactivewindowbridge.cpp b/shell/plugin/src/Caelestia/Services/kwinactivewindowbridge.cpp
+--- a/shell/plugin/src/Caelestia/Services/kwinactivewindowbridge.cpp
++++ b/shell/plugin/src/Caelestia/Services/kwinactivewindowbridge.cpp
+@@ -460,6 +460,7 @@
+         { QStringLiteral("height"), w->height() }, { QStringLiteral("fullscreen"), w->isFullscreen() },
+         { QStringLiteral("maximized"), w->isMaximized() }, { QStringLiteral("minimized"), w->isMinimized() },
+         { QStringLiteral("focused"), w->isActive() },
++        { QStringLiteral("skipTaskbar"), w->skipTaskbar() },
+         { QStringLiteral("floating"), !w->isFullscreen() && !w->isMaximized() },
+         { QStringLiteral("output"), getOutputNameForGeometry(w->x(), w->y(), w->width(), w->height()) },
+         { QStringLiteral("menuService"), w->menuServiceName() }, { QStringLiteral("menuObject"), w->menuObjectPath() },
+diff --git a/shell/services/DesktopVisibility.qml b/shell/services/DesktopVisibility.qml
+--- a/shell/services/DesktopVisibility.qml
++++ b/shell/services/DesktopVisibility.qml
+@@ -10,7 +10,7 @@
+     id: root
+ 
+     function interactive(screenName: string): bool {
+-        if (ContextMenuStore.editMode || WidgetEditor.active)
++        if (Kwin.showingDesktop || ContextMenuStore.editMode || WidgetEditor.active)
+             return true;
+         const drawers = Visibilities.screens;
+         const monitor = Kwin.monitorFor(Kwin.screenForName(screenName));
+diff --git a/shell/modules/background/desktopicons/Coverage.js b/shell/modules/background/desktopicons/Coverage.js
+new file mode 100644
+--- /dev/null
++++ b/shell/modules/background/desktopicons/Coverage.js
+@@ -0,0 +1,41 @@
++// KWin and ShellScreen both use global logical coordinates.
++function candidates(windows, workspace) {
++    return windows.filter(w => !w.minimized && !w.skipTaskbar && w.class
++        && w.width > 0 && w.height > 0
++        && (w.workspace?.id === workspace || (w.workspace?.id === -1 && !w.workspace.uuid)));
++}
++
++// Subtract each window from the remaining exposed rectangles. Overlap
++// counts once, and a gap of even one logical pixel keeps the widget live.
++function covered(windows, x, y, width, height) {
++    if (width <= 0 || height <= 0)
++        return false;
++
++    let exposed = [[x, y, x + width, y + height]];
++    for (const w of windows) {
++        const next = [];
++        for (const rect of exposed) {
++            const [left, top, right, bottom] = rect;
++            const l = Math.max(left, w.x);
++            const t = Math.max(top, w.y);
++            const r = Math.min(right, w.x + w.width);
++            const b = Math.min(bottom, w.y + w.height);
++            if (!(l < r && t < b)) {
++                next.push(rect);
++                continue;
++            }
++            if (top < t)
++                next.push([left, top, right, t]);
++            if (bottom > b)
++                next.push([left, b, right, bottom]);
++            if (left < l)
++                next.push([left, t, l, b]);
++            if (right > r)
++                next.push([r, t, right, b]);
++        }
++        if (!next.length)
++            return true;
++        exposed = next;
++    }
++    return false;
++}
+diff --git a/shell/modules/background/DesktopIcons.qml b/shell/modules/background/DesktopIcons.qml
+--- a/shell/modules/background/DesktopIcons.qml
++++ b/shell/modules/background/DesktopIcons.qml
+@@ -1,6 +1,7 @@
+ pragma ComponentBehavior: Bound
+ 
+ import "desktopicons"
++import "desktopicons/Coverage.js" as Coverage
+ import "desktopicons/LayoutEngine.js" as Engine
+ import QtQuick
+ import QtQuick.Effects
+@@ -33,6 +34,16 @@
+     readonly property Item glass: glassLoader.item
+ 
+     readonly property var screenConfig: GlobalConfig.forScreen(screenData.name).background
++    readonly property var coveringWindows: widgetsActive && screenConfig.onlyRunWidgetsWhenVisible
++        && !DesktopVisibility.interactive(screenData.name) && bigModel.count > 0
++        ? Coverage.candidates(Kwin.windowList, Kwin.activeWorkspaceFor(screenData.name)) : []
++
++    function widgetCovered(rect: rect): bool {
++        return coveringWindows.length > 0 && Coverage.covered(coveringWindows,
++            screenData.x + widgetOrigin.x + rect.x, screenData.y + widgetOrigin.y + rect.y,
++            rect.width, rect.height);
++    }
++
+     readonly property bool iconsEnabled: screenConfig.desktopIconsEnabled
+     readonly property bool widgetEditMode: WidgetEditor.active
+     readonly property bool materialYou: screenConfig.materialYouIconsEnabled
+diff --git a/shell/modules/background/desktopicons/BigItem.qml b/shell/modules/background/desktopicons/BigItem.qml
+--- a/shell/modules/background/desktopicons/BigItem.qml
++++ b/shell/modules/background/desktopicons/BigItem.qml
+@@ -30,6 +30,8 @@
+             h: Math.max(1, Math.min(raw.h, controller.rows))
+         };
+     }
++    readonly property bool covered: !isGroup && !widgetEditMode && !controller.noteFocused
++        && controller.widgetCovered(edgeRect)
+     readonly property bool backgroundOff: !isGroup && (config.background === false || config.frameless === true)
+     readonly property bool frameless: !isGroup && (info.frameless === true || root.backgroundOff)
+     readonly property real backgroundOpacity: Math.max(0, Math.min(1, config.backgroundOpacity))
+@@ -247,7 +249,7 @@
+             anchors.fill: parent
+             anchors.margins: root.frameless ? 0 : (root.isGroup ? Tokens.padding.small : Tokens.padding.large)
+             asynchronous: true
+-            active: root.controller.widgetsActive
++            active: root.controller.widgetsActive && !root.covered
+             // Edit mode owns the card: the widget's controls must not keep hover,
+             // focus or a text cursor while it is being moved.
+             enabled: !root.widgetEditMode

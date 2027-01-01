@@ -1,0 +1,55 @@
+--- a/src/wayland.rs
++++ b/src/wayland.rs
+@@ -521,11 +521,25 @@
+                     );
+                 }
+ 
+-                if let Some(offer) = maybe_offer {
++                if let Some(mut offer) = maybe_offer {
+                     if should_ignore_offer(event_context.state.settings, seat_name, SelectionType::Regular, &offer) {
+                         regular_selection.got_ignored_event(event_context.conn);
+                         offer.data_control_offer.destroy(event_context.conn);
+                         return;
++                    }
++
++                    // Spectacle puts its configured encoding first. Qt also offers
++                    // dozens of on-demand encodings, including a much larger PNG.
++                    if offer.ordered_mime_types.first().is_some_and(|m| m.to_bytes() == b"image/jpeg")
++                        && offer.unique_mime_types.contains(&Box::from(c"x-kde-force-image-copy"))
++                        && offer.unique_mime_types.contains(&Box::from(c"application/x-kde-suggestedfilename"))
++                    {
++                        let keep = |m: &Rc<Box<CStr>>| {
++                            let name = m.to_bytes();
++                            name == b"image/jpeg" || (!name.starts_with(b"image/") && name != b"application/x-qt-image")
++                        };
++                        offer.ordered_mime_types.retain(keep);
++                        offer.unique_mime_types.retain(keep);
+                     }
+ 
+                     regular_selection.read_mimes(
+@@ -1704,6 +1718,25 @@
+         boxed_data.insert(Rc::into_inner(key).unwrap(), value);
+     }
+ 
++    // KWin and X11 clients request different names for the same UTF-8
++    // text. Fill missing or empty targets without replacing richer formats.
++    if matches!(selection_type, SelectionType::Regular) {
++        let targets = [c"text/plain;charset=utf-8", c"UTF8_STRING", c"text/plain"];
++        if let Some(key) = targets.into_iter().find(|&key| {
++            boxed_data.get(key).is_some_and(|v| !v.is_empty() && std::str::from_utf8(v).is_ok())
++        }) {
++            for target in targets {
++                if boxed_data.get(target).is_some_and(|v| !v.is_empty()) {
++                    continue;
++                }
++                let bytes = boxed_data[key].as_ref().clone();
++                if boxed_data.insert(Box::from(target), ZeroizeSlice::new(bytes)).is_none() {
++                    source.offer(connection, target.to_owned());
++                }
++            }
++        }
++    }
++
+     let arc_data = Arc::new(boxed_data);
+     connection.set_callback_for(source, move |event_context| {
+         data_source_cb(seat_name, selection_type, event_context, &arc_data);

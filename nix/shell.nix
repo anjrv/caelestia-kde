@@ -19,7 +19,16 @@ pkgs.stdenv.mkDerivation {
     ];
   };
 
-  patches = [ ./patches/prefer-discrete-gpu.patch ];
+  patches = [
+    ./patches/prefer-discrete-gpu.patch
+    ./patches/skip-unused-widget-blur.patch
+    ./patches/lazy-widget-effects.patch
+    ./patches/widget-coverage.patch
+    ./patches/widget-suspension.patch
+    ./patches/shared-media-position.patch
+    ./patches/restore-clipboard-images.patch
+    ./patches/steam-image-paste.patch
+  ];
   postPatch = ''
     # The desktop dotfiles submodule is outside this shell-only build.
     mkdir -p src/dots

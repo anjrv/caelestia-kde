@@ -1,0 +1,58 @@
+diff --git a/shell/modules/background/desktopicons/WidgetSuspension.qml b/shell/modules/background/desktopicons/WidgetSuspension.qml
+new file mode 100644
+--- /dev/null
++++ b/shell/modules/background/desktopicons/WidgetSuspension.qml
+@@ -0,0 +1,16 @@
++import QtQml
++
++Timer {
++    id: root
++
++    required property bool covered
++    property bool suspended: false
++
++    interval: 300
++    running: covered && !suspended
++    onCoveredChanged: {
++        if (!covered)
++            suspended = false;
++    }
++    onTriggered: suspended = covered
++}
+diff --git a/shell/modules/background/desktopicons/BigItem.qml b/shell/modules/background/desktopicons/BigItem.qml
+--- a/shell/modules/background/desktopicons/BigItem.qml
++++ b/shell/modules/background/desktopicons/BigItem.qml
+@@ -30,8 +30,13 @@
+             h: Math.max(1, Math.min(raw.h, controller.rows))
+         };
+     }
+-    readonly property bool covered: !isGroup && !widgetEditMode && !controller.noteFocused
+-        && controller.widgetCovered(edgeRect)
++    WidgetSuspension {
++        id: suspension
++
++        covered: !root.isGroup && !root.widgetEditMode && !root.controller.noteFocused
++            && root.controller.widgetCovered(root.edgeRect)
++    }
++
+     readonly property bool backgroundOff: !isGroup && (config.background === false || config.frameless === true)
+     readonly property bool frameless: !isGroup && (info.frameless === true || root.backgroundOff)
+     readonly property real backgroundOpacity: Math.max(0, Math.min(1, config.backgroundOpacity))
+@@ -146,7 +151,7 @@
+         id: glassEffect
+ 
+         anchors.fill: card
+-        active: !root.frameless && !!root.controller.glass
++        active: !suspension.suspended && !root.frameless && !!root.controller.glass
+ 
+         sourceComponent: MultiEffect {
+             source: ShaderEffectSource {
+@@ -249,7 +254,7 @@
+             anchors.fill: parent
+             anchors.margins: root.frameless ? 0 : (root.isGroup ? Tokens.padding.small : Tokens.padding.large)
+             asynchronous: true
+-            active: root.controller.widgetsActive && !root.covered
++            active: root.controller.widgetsActive && !suspension.suspended
+             // Edit mode owns the card: the widget's controls must not keep hover,
+             // focus or a text cursor while it is being moved.
+             enabled: !root.widgetEditMode

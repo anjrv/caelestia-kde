@@ -1,0 +1,29 @@
+--- a/shell/modules/launcher/items/ClipItem.qml
++++ b/shell/modules/launcher/items/ClipItem.qml
+@@ -24,8 +24,10 @@
+ 
+         if (root.isPinned)
+             Clipboard.copyPinned(root.modelData.pinId);
+-        else
+-            Quickshell.execDetached(["sh", "-c", "cliphist decode " + root.modelData.id + " | wl-copy"]);
++        else {
++            const copy = root.modelData.isImage ? "wl-copy --png-fallback" : "wl-copy";
++            Quickshell.execDetached(["sh", "-c", "cliphist decode " + root.modelData.id + " | " + copy]);
++        }
+ 
+         if (GlobalConfig.utilities.toasts.clipboardChanged)
+             Toaster.toast(qsTr("Copied to clipboard"), preview, "content_paste");
+--- a/shell/plugin/src/Caelestia/Services/clipboardmanager.cpp
++++ b/shell/plugin/src/Caelestia/Services/clipboardmanager.cpp
+@@ -253,8 +253,9 @@
+ 
+         auto* proc = new QProcess(this);
+         proc->setProgram(QStringLiteral("wl-copy"));
+-        proc->setArguments(
+-            isImage ? QStringList{ QStringLiteral("--type"), QStringLiteral("image/png") } : QStringList{});
++        // Pins hold the original bytes, even when the cache filename ends in .png.
++        if (isImage)
++            proc->setArguments({ QStringLiteral("--png-fallback") });
+ 
+         connect(proc, &QProcess::finished, proc, &QProcess::deleteLater);
+         connect(proc, &QProcess::errorOccurred, this, [proc](QProcess::ProcessError err) {

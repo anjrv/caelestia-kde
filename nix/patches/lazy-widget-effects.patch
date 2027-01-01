@@ -1,0 +1,60 @@
+diff --git a/shell/modules/background/desktopicons/widgets/MediaWidget.qml b/shell/modules/background/desktopicons/widgets/MediaWidget.qml
+--- a/shell/modules/background/desktopicons/widgets/MediaWidget.qml
++++ b/shell/modules/background/desktopicons/widgets/MediaWidget.qml
+@@ -35,33 +35,34 @@
+         font: Tokens.font.body.medium
+     }
+ 
+-    StyledClippingRect {
++    Loader {
+         anchors.fill: parent
+-        visible: root.artworkBackground
+-        radius: Tokens.rounding.medium
++        active: root.artworkBackground
+ 
+-        Image {
+-            id: backdrop
++        sourceComponent: StyledClippingRect {
++            radius: Tokens.rounding.medium
+ 
+-            anchors.fill: parent
+-            source: root.artUrl
+-            fillMode: Image.PreserveAspectCrop
+-            asynchronous: true
+-            sourceSize.width: width
+-            sourceSize.height: height
+-            layer.enabled: true
+-            layer.effect: MultiEffect {
+-                blurEnabled: true
+-                blur: 1
+-                blurMax: 48
+-                saturation: 0.7
++            Image {
++                anchors.fill: parent
++                source: root.artUrl
++                fillMode: Image.PreserveAspectCrop
++                asynchronous: true
++                sourceSize.width: width
++                sourceSize.height: height
++                layer.enabled: true
++                layer.effect: MultiEffect {
++                    blurEnabled: true
++                    blur: 1
++                    blurMax: 48
++                    saturation: 0.7
++                }
+             }
+-        }
+ 
+-        StyledRect {
+-            anchors.fill: parent
+-            radius: Tokens.rounding.medium
+-            color: Qt.alpha(Colours.palette.m3surfaceContainer, 0.45)
++            StyledRect {
++                anchors.fill: parent
++                radius: Tokens.rounding.medium
++                color: Qt.alpha(Colours.palette.m3surfaceContainer, 0.45)
++            }
+         }
+     }
+ 

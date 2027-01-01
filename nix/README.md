@@ -113,6 +113,32 @@ app2unit, brightnessctl, ddcutil and gpu-screen-recorder. Existing clipboard
 watchers, global shortcuts and user services outside these wrappers keep their
 existing commands. Device permissions and GPU drivers remain host concerns.
 
+The packaged `cliphist` accepts up to 32,000,000 bytes per entry. Larger
+entries are skipped. Restoring an image from history or pins uses the
+packaged `wl-copy --png-fallback`. A JPEG stays first in the offer. If an
+application requests PNG, ImageMagick encodes a temporary PNG before sending
+it to avoid corrupt incremental Xwayland transfers. This does not affect
+ordinary copies or require `wl-clip-persist`.
+
+For Steam on Xwayland, focus the chat before opening clipboard history.
+Selecting an image while Steam is the active or last focused app uses
+`caelestia-copy-x11`. The X11 button next to the pin forces that path for
+any app. Wait for the ready notification before pasting. The helper sends
+a complete PNG to the X11 CLIPBOARD selection via xclip. It leaves the
+original history entry or pin intact. A history watcher may also record
+the new PNG. Text and direct Spectacle copies keep their usual behavior.
+
+The workstation's `history-only.conf` user service override runs just the
+two history readers. With persistence off, closing the source app can clear
+the live selection. The optional packaged `wl-clip-persist` filters
+Spectacle JPEG offers and fills missing text targets when enabled.
+
+To test a build, run `nix/tests/clipboard/test.sh result-desktop/bin` with
+KWin, Xwayland, a C compiler, Wayland development files and Xlib installed.
+The test uses a private virtual display and synthetic data. If
+`cliphist.service` uses the profile's bin directory on PATH, restart it after
+switching or rolling back to pick up new watcher binaries.
+
 Skwd uses hash-checked upstream binary archives. Update the suite and model
 pins in `skwd-sources.nix` together and keep the host's `skwd-paper-plasma`
 plugin compatible. The build redirects the drawing manifest to its matching

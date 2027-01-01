@@ -1,0 +1,86 @@
+--- a/shell/modules/launcher/items/ClipItem.qml
++++ b/shell/modules/launcher/items/ClipItem.qml
+@@ -17,9 +17,19 @@
+     readonly property bool isPinned: root.modelData?.isPinned ?? false
+ 
+     function activate(): void {
++        const app = String(Kwin.activeWindow?.class || Kwin.lastActiveWindow?.class || "").toLowerCase();
++        const steam = ["steam", "steamwebhelper", "com.valvesoftware.steam"].includes(app);
++        copyEntry(steam);
++    }
++
++    function copyEntry(useX11: bool): void {
+         if (!root.modelData)
+             return;
+         root.list.visibilities.launcher = false;
++        if (useX11 && root.modelData.isImage) {
++            Clipboard.copyX11Image(root.modelData);
++            return;
++        }
+         const preview = root.modelData.preview.length > 30 ? root.modelData.preview.slice(0, 30) + "..." : root.modelData.preview;
+ 
+         if (root.isPinned)
+@@ -120,6 +130,27 @@
+         }
+ 
+         StateLayer {
++            id: x11Button
++
++            visible: root.modelData?.isImage ?? false
++            anchors.fill: undefined
++            anchors.verticalCenter: parent.verticalCenter
++            anchors.right: pinIcon.left
++            width: 48
++            height: 32
++            radius: Tokens.rounding.full
++            Accessible.name: qsTr("Copy image for X11")
++            onClicked: root.copyEntry(true)
++
++            StyledText {
++                anchors.centerIn: parent
++                text: "X11"
++                font: Tokens.font.body.medium
++                color: Colours.palette.m3primary
++            }
++        }
++
++        StateLayer {
+             id: pinIcon
+ 
+             anchors.fill: undefined
+--- a/shell/modules/launcher/services/Clipboard.qml
++++ b/shell/modules/launcher/services/Clipboard.qml
+@@ -2,6 +2,7 @@
+ 
+ import QtQuick
+ import Quickshell
++import Quickshell.Io
+ import Caelestia
+ import Caelestia.Config
+ import Caelestia.Services
+@@ -35,6 +36,25 @@
+ 
+     function unpin(pinId: int): void {
+         ClipboardManager.unpin(pinId);
++    }
++
++    // Keep the process alive after the history popup closes.
++    readonly property Process x11Copy: Process {
++        onExited: code => {
++            if (code !== 0)
++                Toaster.toast(qsTr("X11 copy failed"), qsTr("Select the image again"), "error");
++            else if (GlobalConfig.utilities.toasts.clipboardChanged)
++                Toaster.toast(qsTr("Image ready for X11"), qsTr("Paste with Ctrl+V"), "content_paste");
++        }
++    }
++
++    function copyX11Image(entry: var): void {
++        if (x11Copy.running)
++            return;
++        x11Copy.command = entry.isPinned
++            ? ["caelestia-copy-x11", "pin", entry.imagePath]
++            : ["caelestia-copy-x11", "history", String(entry.id)];
++        x11Copy.running = true;
+     }
+ 
+     function copyPinned(pinId: int): void {
