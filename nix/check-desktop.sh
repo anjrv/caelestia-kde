@@ -3,8 +3,8 @@ set -euo pipefail
 out=$(realpath -e "${1:-result}")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-clean=(env -i HOME="$tmp" XDG_RUNTIME_DIR="$tmp" PATH=/usr/bin LANG=C.UTF-8)
-for tool in matugen magick ffmpeg ffprobe tesseract swappy cliphist wl-clip-persist \
+clean=(env -i HOME="$tmp" XDG_RUNTIME_DIR="$tmp" PATH="$PATH" LANG=C.UTF-8)
+for tool in qdbus6 matugen magick ffmpeg ffprobe tesseract swappy cliphist wl-clip-persist \
             wl-copy wl-paste app2unit brightnessctl ddcutil gpu-screen-recorder; do
     test -x "$out/bin/$tool"
 done
@@ -12,7 +12,7 @@ done
 # Fail if the helper accidentally uses a host Matugen.
 printf '#!/bin/sh\nexit 99\n' > "$tmp/matugen"
 chmod +x "$tmp/matugen"
-"${clean[@]}" PATH="$tmp:/usr/bin" "$out/bin/caelestia-color" wallpaper -p \
+"${clean[@]}" PATH="$tmp:$PATH" "$out/bin/caelestia-color" wallpaper -p \
     "$out/etc/xdg/quickshell/caelestia/assets/wallpaper.webp" > "$tmp/palette.json"
 jq -e '.colours.background | test("^[a-fA-F0-9]{6}$")' "$tmp/palette.json" >/dev/null
 echo "Wallpaper preview passed"

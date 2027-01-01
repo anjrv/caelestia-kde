@@ -32,6 +32,18 @@ pkgs.stdenv.mkDerivation {
   postPatch = ''
     # The desktop dotfiles submodule is outside this shell-only build.
     mkdir -p src/dots
+    # Keep the helper ownership check on trusted absolute paths. The packaged
+    # setup scripts target Arch and must not edit a declarative NixOS host.
+    substituteInPlace shell/utils/PrivilegedHelpers.qml \
+      --replace-fail '/usr/bin/stat' '${pkgs.coreutils}/bin/stat' \
+      --replace-fail 'PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH' \
+        'if [[ -e /etc/NIXOS ]]; then exit 0; fi; PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH'
+    for file in shell/utils/PrivilegedHelpers.qml shell/services/{QuickShare,FaceAuth}Setup.qml \
+                shell/modules/nexus/pages/AiSettingsPage.qml; do
+      substituteInPlace "$file" --replace-fail '"/bin/bash"' '"${pkgs.bash}/bin/bash"'
+    done
+    substituteInPlace shell/modules/bar/popouts/kblayout/KbLayoutModel.qml \
+      --replace-fail /usr/share/X11/xkb '${pkgs.xkeyboard_config}/share/X11/xkb'
   '';
   cmakeDir = "../shell";
   cmakeFlags = [

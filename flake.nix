@@ -12,6 +12,15 @@
         inherit pkgs;
         inherit (self.packages.${system}) shell;
       };
+
+      # Keep the development tools off the desktop PATH outside the checkout.
+      devShells.${system}.default = pkgs.mkShellNoCC {
+        packages = with pkgs; [
+          bash coreutils findutils gnugrep gnused gawk git glibc.bin jq patchelf
+          python3 shellcheck weston kdePackages.kservice
+        ];
+      };
+
       packages.${system} = {
         default = import ./nix/desktop.nix { inherit pkgs; };
         radeon = import ./nix/desktop.nix { inherit pkgs; radeon = true; };

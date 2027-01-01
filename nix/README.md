@@ -1,8 +1,45 @@
-# Deploying the KDE shell on Arch with Nix
+# Caelestia KDE with Nix
 
-This is an opt-in build of the fork's Quickshell desktop. It leaves the
-installed desktop, Plasma, KWin, login manager and pacman packages in place.
-It needs Nix on Linux. The commands below run from the repository root.
+## Shared development and manual startup
+
+On x86-64 NixOS or Arch, install Nix with flakes and nix-command, Git, and
+optionally direnv with its shell hook. Use the same checkout and lock file on
+both hosts. Review `.envrc` and `flake.nix` before allowing the environment.
+
+```sh
+direnv allow
+./nix/try.sh                 # minimal, no Skwd downloads
+./nix/try.sh default         # full build with host graphics discovery
+./nix/try.sh radeon          # full build with pinned Mesa for AMD
+```
+
+Without direnv, use `nix develop --command ./nix/try.sh minimal`. The shell
+provides the build and check commands. Nix builds the native plugins and
+Quickshell against the same snapshot. Entering the directory never starts
+services. Build results stay reachable through ignored `result-<variant>`
+links. The checks use temporary homes, a private Weston compositor and,
+for full builds, a private Skwd socket. They check QML loading and wallpaper
+processing without testing your actual GPU, touch input or panel layout.
+
+For a first V3 trial, run `./nix/try.sh minimal run` inside Plasma Wayland.
+This repeats the checks and launches the packaged shell in the foreground.
+Press Ctrl+C to exit. Keep Plasma running. Panels may overlap and the shell
+can write user preferences. No startup units or Plasma plugins are installed.
+The full variants include the wallpaper binaries but the foreground command
+does not start a persistent wallpaper daemon. Avoid a second copy if you
+already run Caelestia on the Desktop.
+
+The packaged launcher supplies Material Symbols Rounded, Rubik, JetBrainsMono
+Nerd Font and Noto Color Emoji through its own fontconfig file. System fonts
+remain available. The Arch setup helpers for Face Auth, Ollama and Quick Share
+are unavailable on NixOS. Configure those services on the host instead.
+
+To read the latest startup messages after a manual launch, inspect
+`$XDG_RUNTIME_DIR/quickshell/by-id/<instance>/log.log`.
+
+Use the existing deployment workflow below only for a configured Arch host.
+On a fresh Plasma installation skip the Arch installer and system tweaks.
+
 
 ## Managed deployment
 

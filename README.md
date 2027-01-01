@@ -76,6 +76,8 @@ The installer detects your distribution, installs the packages and copies the sh
 
 ## Pinned desktop with Nix
 
+For a local build on NixOS or Arch, enter the checkout, review `.envrc`, run `direnv allow` once and use `./nix/try.sh`. This checks the shell in isolation. See [shared development and manual startup](nix/README.md#shared-development-and-manual-startup) for the full builds and foreground preview.
+
 On an existing Arch installation, this fork can pin Quickshell, Qt, Protobuf and the Caelestia plugins together. That keeps a `pacman` upgrade from replacing the libraries the shell was built against. Nix also pins Skwd, Matugen and other desktop tools. Arch still manages Plasma, KWin and their native plugins.
 
 Check the [deployment prerequisites](nix/README.md#managed-deployment), then run these commands from the fork as your normal user. For Radeon graphics, use `./caelestia-deploy build --package radeon` for the first build.
