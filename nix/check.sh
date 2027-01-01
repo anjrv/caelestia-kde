@@ -21,9 +21,9 @@ grep -E 'libQt6Core\.so.* => /nix/store/' "$tmp/libs"
 
 launcher="$out/bin/caelestia-nix"
 "$launcher" --version
-environment=(env -i HOME="$tmp" XDG_RUNTIME_DIR="$tmp" LANG=C.UTF-8)
+environment=(env -i HOME="$tmp" XDG_RUNTIME_DIR="$tmp" PATH="$PATH" LANG=C.UTF-8)
 if [[ ${2:-} == --wayland ]]; then
-    "${environment[@]}" PATH=/usr/bin weston --backend=headless --socket=test-0 \
+    "${environment[@]}" weston --backend=headless --socket=test-0 \
         --no-config --idle-time=0 > "$tmp/weston.log" 2>&1 &
     pid=$!
     trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true; rm -rf -- "$tmp"' EXIT
@@ -42,6 +42,9 @@ if [[ ${2:-} == --wayland ]]; then
     probe="$tmp/config/probe.qml"
 else
     environment+=(QT_QPA_PLATFORM=offscreen)
+    if [[ -f "$out/fonts.conf" ]]; then
+        environment+=(CHECK_DESKTOP_FONTS=1)
+    fi
     probe="$tmp/shell.qml"
     cp "$here/smoke.qml" "$probe"
 fi

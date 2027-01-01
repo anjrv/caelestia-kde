@@ -16,6 +16,17 @@ import Caelestia.Services.QuickShare
 
 ShellRoot {
     Component.onCompleted: Qt.callLater(() => {
+        if (Quickshell.env("CHECK_DESKTOP_FONTS") === "1") {
+            const families = Qt.fontFamilies();
+            for (const name of ["Material Symbols Rounded", "Rubik", "JetBrainsMono Nerd Font", "Noto Color Emoji"]) {
+                if (!families.includes(name)) {
+                    console.error("Missing desktop font: " + name);
+                    Qt.quit();
+                    return;
+                }
+            }
+            console.log("Caelestia fonts passed");
+        }
         console.log("Caelestia imports passed");
         Qt.quit();
     })

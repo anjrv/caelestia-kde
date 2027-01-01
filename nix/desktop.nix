@@ -1,5 +1,17 @@
 { withSkwd ? true, radeon ? false, pkgs ? import ./pkgs.nix }:
 let
+  # Preserve the host font selection while supplying the shell's icon and text fonts.
+  fonts = pkgs.writeText "caelestia-fonts.conf" ''
+    <?xml version="1.0"?>
+    <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+    <fontconfig>
+      <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+      <dir>${pkgs.material-symbols}/share/fonts</dir>
+      <dir>${pkgs.rubik}/share/fonts</dir>
+      <dir>${pkgs.nerd-fonts.jetbrains-mono}/share/fonts</dir>
+      <dir>${pkgs.noto-fonts-color-emoji}/share/fonts</dir>
+    </fontconfig>
+  '';
   shell = import ./shell.nix { inherit pkgs; };
   tools = import ./tools.nix { inherit pkgs; };
   inherit (import ./skwd.nix { inherit pkgs radeon; }) suite models;
@@ -15,6 +27,8 @@ pkgs.runCommand "caelestia-desktop" {
     ${../assets/org.quickshell.desktop} > "$out/quickshell.desktop"
   echo 'Quickshell ${pkgs.quickshell.version}, Qt ${pkgs.qt6.qtbase.version}, Protobuf ${pkgs.protobuf.version}, Matugen ${pkgs.matugen.version}' > "$out/versions"
   ln -s ${tools}/bin/* "$out/bin/"
+  ln -s ${pkgs.qt6.qttools}/bin/qdbus "$out/bin/qdbus6"
+  ln -s ${fonts} "$out/fonts.conf"
   mkdir -p "$out/drop-ins"
   cat > "$out/drop-ins/caelestia-shell.conf" <<UNIT
 [Service]
@@ -28,7 +42,7 @@ UNIT
 ConditionPathExists=!%h/.local/state/caelestia-deploy/profile/bin/caelestia-nix
 UNIT
   args=(
-    --prefix PATH : "$out/bin:${pkgs.quickshell}/bin"
+    --prefix PATH : "$out/bin:${pkgs.lib.makeBinPath (with pkgs; [ quickshell bash coreutils findutils gnugrep gnused gawk jq python3 libxml2.bin ])}"
     --set CAELESTIA_BIN_DIR "$out/bin"
     --set CAELESTIA_DATA_DIR "${shell}/usr/share/caelestia"
     --set CAELESTIA_LIB_DIR "${shell}/lib/caelestia"
@@ -63,7 +77,11 @@ Environment=SKWD_WALLD=1
 UNIT
   ''}
 
-  makeWrapper ${shell}/bin/caelestia-nix "$out/bin/caelestia-nix" "''${args[@]}"
+  makeWrapper ${shell}/bin/caelestia-nix "$out/bin/caelestia-nix" "''${args[@]}" \
+    --set FONTCONFIG_FILE "$out/fonts.conf" \
+    --set-default QS_NO_RELOAD_POPUP 1 --set-default QS_DROP_EXPENSIVE_FONTS 1 \
+    --set-default QSG_RENDER_LOOP threaded --set-default QT_QUICK_FLICKABLE_WHEEL_DECELERATION 10000 \
+    ${pkgs.lib.optionalString radeon "--set-default __EGL_VENDOR_LIBRARY_FILENAMES ${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json"}
   for exe in ${shell}/libexec/caelestia/*; do
     name=$(basename "$exe")
     case "$name" in
