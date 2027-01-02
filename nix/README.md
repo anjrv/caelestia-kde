@@ -37,6 +37,26 @@ are unavailable on NixOS. Configure those services on the host instead.
 To read the latest startup messages after a manual launch, inspect
 `$XDG_RUNTIME_DIR/quickshell/by-id/<instance>/log.log`.
 
+## Application shortcuts
+
+A command saved under `general.apps` in `shell.json` takes precedence, even
+when it matches the old default. Remove the key or set it to `[]` to inherit
+the environment of the running shell.
+
+| Setting | Environment in priority order | Fallback |
+| --- | --- | --- |
+| `terminal` | `TERMINAL` | `konsole` |
+| `browser` | `BROWSER` | `xdg-open` |
+| `editor` | `VISUAL`, then `EDITOR` | `kate` |
+
+Commands can include arguments. Use double quotes around arguments containing
+spaces. The browser shortcut accepts colon-separated alternatives and skips
+unavailable programs. It opens the browser without a URL. The file manager
+shortcut uses `explorer` and opens the home folder for the desktop default.
+
+Run `./nix/tests/test-app-environment.sh result-radeon` to test a built package
+with temporary preferences.
+
 Use the existing deployment workflow below only for a configured Arch host.
 On a fresh Plasma installation skip the Arch installer and system tweaks.
 

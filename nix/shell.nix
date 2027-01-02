@@ -28,6 +28,7 @@ pkgs.stdenv.mkDerivation {
     ./patches/shared-media-position.patch
     ./patches/restore-clipboard-images.patch
     ./patches/steam-image-paste.patch
+    ./patches/app-environment.patch
   ];
   postPatch = ''
     # The desktop dotfiles submodule is outside this shell-only build.

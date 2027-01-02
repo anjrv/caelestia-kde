@@ -1,0 +1,190 @@
+--- a/shell/plugin/src/Caelestia/Config/generalconfig.hpp
++++ b/shell/plugin/src/Caelestia/Config/generalconfig.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <QFileInfo>
++#include <QProcess>
+ #include <QStandardPaths>
+ 
+ #include "../Settings/objectnode.hpp"
+@@ -14,12 +15,38 @@
+ class GeneralApps : public settings::ObjectNode {
+     CONFIG_NODE(GeneralApps, settings::ObjectNode)
+ 
+-    CONFIG_GLOBAL_PROPERTY(QStringList, terminal, { u"konsole"_s })
++    CONFIG_GLOBAL_PROPERTY(QStringList, terminal, {})
+     CONFIG_GLOBAL_PROPERTY(QStringList, audio, { u"xdg-open"_s })
+     CONFIG_GLOBAL_PROPERTY(QStringList, playback, { u"xdg-open"_s })
+     CONFIG_GLOBAL_PROPERTY(QStringList, explorer, { u"xdg-open"_s })
+-    CONFIG_GLOBAL_PROPERTY(QStringList, browser, QStringList({ u"xdg-open"_s }))
+-    CONFIG_GLOBAL_PROPERTY(QStringList, editor, { u"kate"_s })
++    CONFIG_GLOBAL_PROPERTY(QStringList, browser, {})
++    CONFIG_GLOBAL_PROPERTY(QStringList, editor, {})
++
++public:
++    // Keep inherited commands out of shell.json, including when other settings are saved.
++    Q_INVOKABLE QStringList resolveApp(const QStringList& configured, const QStringList& variables,
++                                      const QString& fallback) const {
++        if (!configured.value(0).trimmed().isEmpty())
++            return configured;
++
++        for (const auto& variable : variables) {
++            const auto value = qEnvironmentVariable(variable.toLatin1().constData());
++            const auto choices = variable == u"BROWSER" ? value.split(u':') : QStringList{ value };
++            for (const auto& choice : choices) {
++                auto command = QProcess::splitCommand(choice);
++                if (command.isEmpty() || QStandardPaths::findExecutable(command.first()).isEmpty())
++                    continue;
++                if (variable == u"BROWSER")
++                    command.removeAll(u"%s"_s);
++                return command;
++            }
++        }
++        return { fallback };
++    }
++
++    Q_INVOKABLE bool executableAvailable(const QString& program) const {
++        return !QStandardPaths::findExecutable(program).isEmpty();
++    }
+ };
+ 
+ class GeneralBatteryWarnLevel : public settings::ObjectNode {
+--- a/shell/utils/Launch.qml
++++ b/shell/utils/Launch.qml
+@@ -11,11 +11,15 @@
+ 
+     property bool hasSystemdCat: false
+     property bool hasApp2Unit: false
+-    property bool hasConfiguredTerminal: false
+-    property bool hasKonsole: false
+ 
+-    readonly property list<string> terminalCommand: root.hasConfiguredTerminal ? GlobalConfig.general.apps.terminal : ["konsole"]
+-    readonly property bool terminalAvailable: root.hasConfiguredTerminal || root.hasKonsole
++    readonly property var apps: GlobalConfig.general.apps
++    readonly property list<string> preferredTerminal: apps.resolveApp(apps.terminal, ["TERMINAL"], "konsole")
++    readonly property bool hasPreferredTerminal: apps.executableAvailable(preferredTerminal[0])
++    readonly property list<string> terminalApp: hasPreferredTerminal ? preferredTerminal : ["konsole"]
++    readonly property bool terminalAvailable: hasPreferredTerminal || apps.executableAvailable("konsole")
++    readonly property list<string> browserApp: apps.resolveApp(apps.browser, ["BROWSER"], "xdg-open")
++    readonly property list<string> editorApp: apps.resolveApp(apps.editor, ["VISUAL", "EDITOR"], "kate")
++
+     // app2unit 1.5.2 fails to split its built-in APP2UNIT_SLICES default when the variable
+     // is unset, warning on every launch (fixed in 1.5.3). Supplying the choices ourselves
+     // skips that path; the list is also accepted by older app2unit releases.
+@@ -86,8 +90,8 @@
+ 
+     /// konsole only takes the command after -e; every other terminal takes it directly.
+     function terminalCommandFor(command: list<string>): list<string> {
+-        const exe = root.terminalCommand.length > 0 ? root.terminalCommand[0].split("/").pop() : "";
+-        return exe === "konsole" ? [...root.terminalCommand, "-e", ...command] : [...root.terminalCommand, ...command];
++        const exe = root.terminalApp.length > 0 ? root.terminalApp[0].split("/").pop() : "";
++        return exe === "konsole" ? [...root.terminalApp, "-e", ...command] : [...root.terminalApp, ...command];
+     }
+ 
+     /// Runs a command in a terminal that stays open afterwards, so what it printed can be
+@@ -117,15 +121,4 @@
+             }
+         }
+     }
+-
+-    Process {
+-        running: true
+-        command: ["bash", "-c", 'command -v "$1" >/dev/null 2>&1 && echo configured; command -v konsole >/dev/null 2>&1 && echo konsole', "--", GlobalConfig.general.apps.terminal[0] || ""]
+-        stdout: StdioCollector {
+-            onStreamFinished: {
+-                root.hasConfiguredTerminal = text.includes("configured");
+-                root.hasKonsole = text.includes("konsole");
+-            }
+-        }
+-    }
+ }
+--- a/shell/modules/background/DesktopContextMenu.qml
++++ b/shell/modules/background/DesktopContextMenu.qml
+@@ -90,11 +90,11 @@
+                         initialSubPage: "contextMenu"
+                     });
+                 } else if (entry.action === "OpenTerminal") {
+-                    Launch.exec([...GlobalConfig.general.apps.terminal]);
++                    Launch.exec(Launch.terminalApp);
+                 }
+             } else if (entry.command) {
+                 if (entry.command === "terminal") {
+-                    Launch.exec([...GlobalConfig.general.apps.terminal]);
++                    Launch.exec(Launch.terminalApp);
+                 } else {
+                     Launch.exec(typeof entry.command === "string" ? entry.command.split(" ") : entry.command);
+                 }
+--- a/shell/modules/Shortcuts.qml
++++ b/shell/modules/Shortcuts.qml
+@@ -326,20 +326,23 @@
+     CustomShortcut {
+         name: "terminal"
+         description: qsTr("Launch Terminal")
+-        onPressed: Launch.exec([...GlobalConfig.general.apps.terminal])
++        onPressed: Launch.exec(Launch.terminalApp)
+     }
+     CustomShortcut {
+         name: "firefox"
+         description: qsTr("Launch Browser")
+-        onPressed: {
+-            const browser = GlobalConfig.general.apps.browser;
+-            Launch.exec(browser.length > 0 ? [...browser] : ["firefox"]);
+-        }
++        onPressed: Launch.exec(Launch.browserApp)
+     }
+     CustomShortcut {
+         name: "code"
+         description: qsTr("Launch Editor")
+-        onPressed: Launch.exec(["code"])
++        onPressed: {
++            const editor = Launch.editorApp;
++            if (["vi", "vim", "nvim", "nano", "hx", "helix", "micro"].includes(editor[0].split("/").pop()))
++                Launch.launchInTerminal(editor, "");
++            else
++                Launch.exec(editor);
++        }
+     }
+     CustomShortcut {
+         name: "github-desktop"
+@@ -349,7 +352,10 @@
+     CustomShortcut {
+         name: "nemo"
+         description: qsTr("Launch File Manager")
+-        onPressed: Launch.exec(["nemo"])
++        onPressed: {
++            const explorer = GlobalConfig.general.apps.explorer;
++            Launch.exec(explorer.length && explorer[0] !== "xdg-open" ? explorer : ["xdg-open", Quickshell.env("HOME")]);
++        }
+     }
+     CustomShortcut {
+         name: "kcolorpicker"
+--- a/shell/modules/nexus/pages/AppsPage.qml
++++ b/shell/modules/nexus/pages/AppsPage.qml
+@@ -67,7 +67,7 @@
+                 enabled: !systemDefaultsToggle.checked
+                 icon: "terminal"
+                 label: qsTr("Terminal")
+-                status: GlobalConfig.general.apps.terminal.join(" ")
++                status: Launch.terminalApp.join(" ")
+                 hideSystemDefault: true
+                 onSelected: app => GlobalConfig.general.apps.terminal = app.command
+             }
+@@ -92,7 +92,7 @@
+                 enabled: !systemDefaultsToggle.checked
+                 icon: "web"
+                 label: qsTr("Browser")
+-                status: GlobalConfig.general.apps.browser.join(" ")
++                status: Launch.browserApp.join(" ")
+                 onSelected: app => GlobalConfig.general.apps.browser = app.command
+             }
+ 
+@@ -100,7 +100,7 @@
+                 enabled: !systemDefaultsToggle.checked
+                 icon: "code"
+                 label: qsTr("Editor")
+-                status: GlobalConfig.general.apps.editor.join(" ")
++                status: Launch.editorApp.join(" ")
+                 onSelected: app => GlobalConfig.general.apps.editor = app.command
+             }
+ 
